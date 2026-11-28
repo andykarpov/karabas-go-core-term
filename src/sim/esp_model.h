@@ -4,7 +4,8 @@
 // id,CONNECT, id,CLOSED, CIPSEND=id,n, CIPCLOSE=id, CIPCLOSE=5), AT+CIPSEND -> "> " -> n bytes -> "Recv n bytes"
 // "SEND OK"; +IPD frames of the links can come while a CIPSEND waits for its bytes (the bench showed them between
 // "> " and SEND OK). AT+CIPSTART opens a real TCP socket of this PC (the tests run servers on 127.0.0.1). The
-// module sends only while CTS (cts_n) is 0.
+// module sends only while CTS (cts_n) is 0. Ф7: AT+UART_CUR=<baud>,8,1,0,2 answers OK at the old speed, then the
+// module runs at the new one (921600 = 70 clocks a bit here: the core's 71 is 1.4 % off, worse than the real 0.44 %).
 #pragma once
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -39,6 +40,8 @@ struct EspModel {
     int max_links = 0;                   // most links open at once (the tests check it)
     bool log = false;
     FILE *at_log = nullptr;              // the AT lines the core sent
+    int new_clks = 0;                    // AT+UART_CUR: the speed after the OK has gone out
+    int switches = 0;                    // speed changes (the tests check them)
 
     explicit EspModel(int clks_per_bit) : clks(clks_per_bit) {}
 
@@ -75,6 +78,13 @@ struct EspModel {
             if (open_links()) { say("link is builded\r\n\r\nERROR\r\n"); return; }
             mux = c.back() - '0';
             say("\r\nOK\r\n");
+            return;
+        }
+        if (c.rfind("AT+UART_CUR=", 0) == 0) {
+            long b = atol(c.c_str() + 12);
+            if (b != 115200 && b != 921600) { say("\r\nERROR\r\n"); return; }
+            say("\r\nOK\r\n");
+            new_clks = b == 921600 ? 70 : 564;
             return;
         }
         if (c == "AT+CIPMUX?") { say("+CIPMUX:" + std::to_string(mux) + "\r\n\r\nOK\r\n"); return; }
@@ -168,6 +178,8 @@ struct EspModel {
                 if (n == 0) { close_link(id); rr = id + 1; break; }
             }
         }
+        // the new speed of AT+UART_CUR once its OK is out
+        if (new_clks && out.empty() && t_bit < 0) { if (new_clks != clks) switches++; clks = new_clks; new_clks = 0; r_st = 0; }
         // transmit
         if (t_bit < 0) {
             if (!out.empty() && !cts_n) { t_sh = (uint16_t)(0x200 | (out.front() << 1)); out.pop_front(); t_bit = 0; t_cnt = clks; txd = false; }

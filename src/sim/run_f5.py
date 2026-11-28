@@ -51,7 +51,7 @@ r = subprocess.run([os.path.join(HERE, 'obj_soc', 'tb_soc'), os.path.join(HERE, 
 print(r.stdout[-300:])
 time.sleep(0.5)
 print('events', events)
-at = open(at_log).read().splitlines()
+at = open(at_log, errors='replace').read().splitlines()
 naws = bytes([IAC, SB, 31, 0, 128, 0, 47, IAC, SE])
 first_start = next((i for i, l in enumerate(at) if l.startswith('AT+CIPSTART')), -1)
 mux_before = any(l == 'AT+CIPMUX=1' for l in at[:first_start]) if first_start >= 0 else False
@@ -61,6 +61,9 @@ exp = {
     'both connected': events.count('connect 2323') + events.count('connect 2325') == 2,
     'CIPMUX=0 after both closed': mux_after,
     'CIPMUX=1 before CIPSTART': mux_before,
+    '921600 before CIPSTART (Ф7)': 'AT+UART_CUR=921600,8,1,0,2' in at[:first_start],
+    '115200 after both closed (Ф7)': mux_after and 'AT+UART_CUR=115200,8,1,0,2' in at[at.index('AT+CIPMUX=0', last_start):],
+    'model at 115200 at the end': 'clocks a bit at the end 564' in r.stdout,
     'CIPSTART=0 and =1': any(l.startswith('AT+CIPSTART=0,') for l in at) and any(l.startswith('AT+CIPSTART=1,') for l in at),
     'NAWS 128x47 tab 1': naws in got[2323],
     'NAWS 128x47 tab 2': naws in got[2325],
@@ -72,7 +75,7 @@ exp = {
 ok = True
 for k, v in exp.items():
     ok &= v
-    print(f'{k:26} {"ok" if v else "FAIL"}')
+    print(f'{k:30} {"ok" if v else "FAIL"}')
 print('server 2323 got', bytes(got[2323])[-40:], '\nserver 2325 got', bytes(got[2325])[-40:])
 for p in ('f5', 'f5_tab2'):
     subprocess.run([sys.executable, os.path.join(HERE, 'ppm2png.py'), os.path.join(W, p + '.ppm'), os.path.join(W, p + '.png')])
