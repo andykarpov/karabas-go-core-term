@@ -46,7 +46,9 @@ chacha20-poly1305 only: OpenSSH since 6.5 / 2014, Dropbear since 2020).
 1. Copy `src/term.kg` (one file for Go, Mini and Mini G) to the root of the SD card, and the font
    `sd/term/font.bin` to `/term/font.bin` on the card.
 2. For telnet and SSH: connect the ESP8266 to your Wi-Fi once in the boot core (**Setup Wi-Fi**). The term core uses
-   that connection; it never changes the settings stored in the module.
+   that connection; it never changes the settings stored in the module. While a connection is open the module runs
+   at 921600 baud (about 80 KB/s for telnet, 50 KB/s for SSH), and back at 115200 when none is open. On Go / Mini,
+   leave term with the connections closed: until the next power-on the module may stay at 921600 otherwise.
 3. Choose term in the core menu. The connection screen opens; the tab bar above it shows the IP address of the module.
 
 The OSD (**Menu+Esc**; "Menu" is the Windows key) has the font file (**Font**, Menu+F1, loaded at the start) and

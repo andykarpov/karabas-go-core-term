@@ -24,6 +24,7 @@
      70 R  ESP_RX: bit 8 = a byte, 7..0 the byte (the read takes it) of the ESP8266 UART (term_uart)
      74 W  ESP_TX: a byte to the module (dropped when ESP_STAT bit 1)
      78 R  ESP_STAT: bit 0 rx bytes waiting, bit 1 tx busy, bit 2 rx overrun (sticky), 27..16 rx count
+     7c W  ESP_BAUD: clocks per bit of the ESP8266 UART, 9..0 (564 = 115200 after a reset, 71 = 921600; Ф7)
      80 W  DEF_FG   84 W  DEF_BG (0x00RRGGBB)
      88 W  CURSOR: { blink 24, shape 17..16, on 15, y 13..8, x 6..0 }
      8c W  SHOW (bit 0)              90 R  FRAMES (vsyncs)          94 W  BELL: a pulse on bell
@@ -275,11 +276,12 @@ end
 
 reg esp_rd_req = 1'b0, esp_tx_wr = 1'b0;
 reg [7:0] esp_tx_d = 8'd0;
+reg [9:0] esp_div = 10'd564;                 // ESP_BAUD
 wire esp_rd_valid, esp_tx_busy, esp_overrun;
 wire [7:0] esp_rd_data;
 wire [11:0] esp_rx_count;
 term_uart esp (
-	.clk(clk), .reset(reset),
+	.clk(clk), .reset(reset), .clks_per_bit(esp_div),
 	.rxd(esp_rxd), .txd(esp_txd), .cts_n(esp_cts_n),
 	.tx_wr(esp_tx_wr), .tx_data(esp_tx_d), .tx_busy(esp_tx_busy),
 	.rd_req(esp_rd_req), .rd_valid(esp_rd_valid), .rd_data(esp_rd_data),
@@ -359,6 +361,7 @@ always @(posedge clk) begin
 		show <= 1'b0;
 		cur_on <= 1'b0;
 		ptr_on <= 1'b0;
+		esp_div <= 10'd564;
 	end else begin
 		if (us_div == US_DIV - 7'd1) begin us_div <= 7'd0; us <= us + 32'd1; end
 		else us_div <= us_div + 7'd1;
@@ -393,6 +396,7 @@ always @(posedge clk) begin
 			8'h48: ten <= d_dat_o[0];
 			8'h64: if (!ser_in_full) begin ser_in_data <= d_dat_o[7:0]; ser_in_wr <= 1'b1; end
 			8'h74: if (!esp_tx_busy) begin esp_tx_d <= d_dat_o[7:0]; esp_tx_wr <= 1'b1; end
+			8'h7c: esp_div <= d_dat_o[9:0];
 			8'h80: def_fg <= d_dat_o[23:0];
 			8'h84: def_bg <= d_dat_o[23:0];
 			8'h88: begin

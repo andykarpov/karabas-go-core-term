@@ -4,7 +4,7 @@
 //               [--shot frame file.ppm]... [--start-ms M: the stream starts after M ms (20)]
 //               [--host-out file: the bytes the core sent to the host]
 //               [--sd file: the save file of the core (BK_MOUNT -> this file, sectors as kg_l2_img gives them)]
-//               [--esp: the ESP8266 model on the UART pins (esp_model.h); --at-log file: its AT lines]
+//               [--esp: the ESP8266 model on the UART pins (esp_model.h); --esp-hi: it starts at 921600; --at-log file: its AT lines]
 //               [--keys F:K,...: at frame F a key press of HID usage K (hex, with mods << 8), released a frame later]
 //               [--hash-frames N: N frames after the stream was fed, SW bit 31 is set (the firmware prints
 //               HASH of the visible cells) and the run stops a frame later]
@@ -67,6 +67,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--start-ms")) start_ms = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--host-out")) host_out = fopen(argv[++i], "wb");
         else if (!strcmp(argv[i], "--esp")) use_esp = true;
+        else if (!strcmp(argv[i], "--esp-hi")) esp.clks = 70;         // the module left at 921600 (Ф7)
         else if (!strcmp(argv[i], "--sw")) sw_init = strtoul(argv[++i], 0, 0);
         else if (!strcmp(argv[i], "--sd")) sd_path = argv[++i];
         else if (!strcmp(argv[i], "--at-log")) esp.at_log = fopen(argv[++i], "w");
@@ -187,6 +188,7 @@ int main(int argc, char **argv) {
     if (!line.empty()) printf("DBG %s\n", line.c_str());
     if (host_out) fclose(host_out);
     if (esp.at_log) fclose(esp.at_log);
+    if (use_esp) printf("ESP speed switches %d, clocks a bit at the end %d\n", esp.switches, esp.clks);
     if (getenv("TB_DUMP")) { FILE *f = fopen(getenv("TB_DUMP"), "wb"); fwrite(sram.data(), 1, sram.size(), f); fclose(f); }
     delete t;
     return 0;

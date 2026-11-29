@@ -29,8 +29,20 @@ static int ready;
 static int mux;                            /* the CIPMUX of the module (0 after the init) */
 static int want_mux;                       /* -1 none, else the CIPMUX to set */
 
+/* Ф7: the speed of the UART. 921600 = 80 MHz / 87 in the module, 65 MHz / 71 here (0.44 % apart) */
+#define DIV_LO 564
+#define DIV_HI 71
+static int hi;                             /* the module runs at 921600 */
+static int fast_on = 1;                    /* esp_set_fast() */
+static int fast_broken;                    /* the switch failed once: 115200 until a reset */
+static int baud_want;                      /* the speed C_BAUD asked for (1 = 921600) */
+static int baud_tries;                     /* AT checks after a switch */
+static int init_tries;                     /* AT of the init without an answer */
+static int div_hi;                         /* the UART here runs at 921600 (ESP_BAUD is write only) */
+static void set_div(int h) { while (IO_ESP_STAT & 2) {} IO_ESP_BAUD = h ? DIV_HI : DIV_LO; div_hi = h; }
+
 /* the current command */
-enum cmd { C_NONE, C_INIT, C_IP, C_MUX, C_START, C_SEND, C_SENDDATA, C_CLOSE };
+enum cmd { C_NONE, C_INIT, C_IP, C_MUX, C_START, C_SEND, C_SENDDATA, C_CLOSE, C_BAUD, C_BAUDWAIT, C_BAUDCHK };
 static enum cmd cur = C_NONE;
 static int cur_id;                         /* the link of the command */
 static int init_step;
@@ -67,11 +79,20 @@ static int valid(int id) { return id >= 0 && id < ESP_LINKS; }
 void esp_init(void) {
     ready = 0;
     init_step = 0;
+    init_tries = 0;
     mux = 0;
     want_mux = -1;
+    hi = 0;
+    set_div(0);
     memset(L, 0, sizeof L);
     command(C_INIT, 0, init_cmds[0]);
 }
+
+void esp_set_fast(int on) { fast_on = on; }
+int esp_fast(void) { return hi; }
+
+/* the bytes of the old speed are gone: a fresh line */
+static void baud_switch(int h) { set_div(h); line_n = 0; ipd_left = 0; ipd_n = 0; }
 
 int esp_ready(void) { return ready; }
 const char *esp_ip(void) { return ip; }
@@ -162,6 +183,7 @@ static void on_line(const char *l) {
     switch (cur) {
     case C_INIT:
         if (init_step == 0 && fail) { command(C_INIT, 0, init_cmds[0]); break; }
+        if (init_step == 0) hi = div_hi;
         if (++init_step < INIT_N) command(C_INIT, 0, init_cmds[init_step]);
         else { cur = C_NONE; ready = 1; }
         break;
@@ -188,6 +210,19 @@ static void on_line(const char *l) {
     case C_CLOSE:
         cur = C_NONE;
         link_down(cur_id);
+        break;
+    case C_BAUD:
+        /* the OK comes at the old speed, then the module changes it */
+        if (fail) { cur = C_NONE; fast_broken = 1; break; }
+        baud_switch(baud_want);
+        cur = C_BAUDWAIT;
+        cmd_t = IO_MS;
+        break;
+    case C_BAUDCHK:
+        if (fail) { command(C_BAUDCHK, 0, "AT"); break; }   /* the first AT after the switch may be cut */
+        cur = C_NONE;
+        hi = div_hi;
+        if (hi != baud_want) fast_broken = 1;             /* found at the old speed: the module did not switch */
         break;
     default: break;
     }
@@ -243,8 +278,30 @@ void esp_poll(void) {
     uint32_t now = IO_MS;
     if (cur != C_NONE) {
         /* a module that does not answer: give up the command (a connect waits longer) */
-        if ((int32_t)(now - cmd_t) > (cur == C_START ? 15000 : cur == C_INIT ? 1000 : 5000)) {
-            if (cur == C_INIT) { command(C_INIT, 0, init_cmds[init_step]); return; }
+        /* the module changes its speed after the OK of AT+UART_CUR has gone out: wait a little, then AT */
+        if (cur == C_BAUDWAIT) {
+            if ((int32_t)(now - cmd_t) >= 20) { baud_tries = 0; command(C_BAUDCHK, 0, "AT"); }
+            return;
+        }
+        if ((int32_t)(now - cmd_t) > (cur == C_START ? 15000 : cur == C_INIT ? 150 : cur == C_BAUDCHK ? 500 : 5000)) {
+            if (cur == C_INIT) {
+                /* no answer: at the start the module may run at either speed (115200 after its reset, 921600 when
+                   a term was left in a session) and boots for ~0.5 s after the reset of a core load (Mini G): AT
+                   every 150 ms, 115200 and 921600 by turns */
+                if (init_step == 0) { init_tries++; set_div(init_tries & 1); }
+                command(C_INIT, 0, init_cmds[init_step]);
+                return;
+            }
+            if (cur == C_BAUDCHK) {
+                /* no answer at the new speed: try the other one; neither for long: sync again from the start */
+                if (++baud_tries < 6) { baud_switch(!div_hi); command(C_BAUDCHK, 0, "AT"); return; }
+                fast_broken = 1;
+                cur = C_NONE;
+                for (int i = 0; i < ESP_LINKS; i++) if (L[i].st != ESP_IDLE) { strcpy(L[i].err, "the module stopped answering"); link_down(i); }
+                esp_init();
+                return;
+            }
+            if (cur == C_BAUD) fast_broken = 1;
             if (cur == C_START) { strcpy(L[cur_id].err, "connection timed out"); link_down(cur_id); }
             if (cur == C_SEND || cur == C_SENDDATA) strcpy(L[cur_id].err, "the module stopped answering");
             if (cur == C_CLOSE) link_down(cur_id);   /* no answer to CIPCLOSE: idle anyway */
@@ -268,6 +325,7 @@ void esp_poll(void) {
     }
     int connects = 0;
     for (int i = 0; i < ESP_LINKS; i++) connects += L[i].want_connect;
+    if (connects && !hi && fast_on && !fast_broken) { baud_want = 1; command(C_BAUD, 0, "AT+UART_CUR=921600,8,1,0,2"); return; }
     if (connects && !mux) { want_mux = 1; command(C_MUX, 0, "AT+CIPMUX=1"); return; }
     for (int i = 0; i < ESP_LINKS; i++) {
         struct link *l = &L[i];
@@ -277,6 +335,8 @@ void esp_poll(void) {
         return;
     }
     if (mux && !esp_links()) { want_mux = 0; command(C_MUX, 0, "AT+CIPMUX=0"); return; }
+    /* nothing open: back to 115200, as the other cores and the boot core expect the module */
+    if (hi && !fast_broken && !esp_links() && !connects) { baud_want = 0; command(C_BAUD, 0, "AT+UART_CUR=115200,8,1,0,2"); return; }
     if (want_ip) { want_ip = 0; command(C_IP, 0, "AT+CIFSR"); return; }
     /* the queued bytes go out after 10 ms (keys of a burst together) or when there are many; a link a turn */
     for (int j = 0; j < ESP_LINKS; j++) {
